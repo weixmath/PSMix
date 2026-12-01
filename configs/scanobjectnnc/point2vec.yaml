@@ -1,0 +1,15 @@
+DATALOADER:
+  batch_size: 32
+  num_workers: 0
+EXP:
+  DATASET: scanobjectnn_nobg
+  EXP_ID: point2vec
+  LOSS_NAME: cross_entropy
+  METRIC: acc
+  MODEL_NAME: point2vec
+#  OPTIMIZER: cosine
+  SEED: 1
+  TASK: cls
+TRAIN:
+  l2: 1e-4
+  learning_rate: 1e-4

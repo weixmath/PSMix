@@ -1,0 +1,16 @@
+DATALOADER:
+  batch_size: 32
+  num_workers: 0
+EXP:
+  DATASET: modelnet40
+  EXP_ID: rscnn_rsmix
+  LOSS_NAME: cross_entropy
+  MODEL_NAME: rscnn
+  SEED: 1
+  TASK: cls
+TRAIN:
+  l2: 0.0
+AUG:
+  NAME: rsmix
+  BETA: 1.
+  PROB: 0.5

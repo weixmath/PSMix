@@ -1,0 +1,17 @@
+DATALOADER:
+  batch_size: 32
+  num_workers: 0
+EXP:
+  DATASET: scanobjectnn
+  EXP_ID: curvenet_cutmix_k
+  LOSS_NAME: smooth
+  METRIC: acc
+  MODEL_NAME: curvenet
+  SEED: 1
+  TASK: cls
+TRAIN:
+  l2: 1e-4
+AUG:
+  NAME: cutmix_k
+  BETA: 1.
+  PROB: 0.5

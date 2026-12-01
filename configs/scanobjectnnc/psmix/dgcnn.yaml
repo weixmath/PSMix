@@ -1,0 +1,16 @@
+DATALOADER:
+  batch_size: 32
+  num_workers: 0
+EXP:
+  DATASET: scanobjectnn_nobg
+  EXP_ID: dgcnn_awd_psmix_0.01_hl
+  LOSS_NAME: smooth
+  MODEL_NAME: dgcnn
+  SEED: 1
+  METRIC: acc
+  TASK: cls
+TRAIN:
+  l2: 1e-4
+AUG:
+  NAME: harmonics
+  PROB: 0.5
