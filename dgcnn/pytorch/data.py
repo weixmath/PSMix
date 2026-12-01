@@ -31,7 +31,7 @@ def download():
 
 def load_data(partition):
     # download()
-    DATA_DIR = "/data/yq/datasets/clean_datasets/modelnet"
+    DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "data")
     all_data = []
     all_label = []
     for h5_name in glob.glob(os.path.join(DATA_DIR, 'modelnet40_ply_hdf5_2048', 'ply_data_%s*.h5' % partition)):
