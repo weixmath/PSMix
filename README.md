@@ -36,20 +36,31 @@ cd pointnet2_pyt && pip install -e . && cd ..
 cd emd && python setup.py install && cd ..
 ```
 
-## Data Preparation
+## Data Preparation & Pretrained Checkpoints
 
 Place datasets under `./data/` (or customize paths in `configs.py`):
+- **ModelNet40 / ModelNet40-C**: Download from [ModelNet40-C](https://github.com/jiachens/ModelNet40-C).
+- **ScanObjectNN-C**: Download from [MATE](https://github.com/mirza-m-j/MATE) or [CloudFixer](https://github.com/hwany-j/CloudFixer).
 
 ```text
 PSMix/
-└── data/
-    ├── modelnet40_ply_hdf5_2048/   # Clean ModelNet40 training/test split
-    ├── modelnet40_c/               # ModelNet40-C corruptions (.npy + label.npy)
-    ├── scanobjectnn/               # Clean ScanObjectNN h5_files
-    └── scanobjectnn_c/             # ScanObjectNN-C corruptions (.npy + label.npy)
+├── data/
+│   ├── modelnet40_ply_hdf5_2048/   # Clean ModelNet40 training/test split
+│   ├── modelnet40_c/               # ModelNet40-C corruptions (.npy + label.npy)
+│   ├── scanobjectnn/               # Clean ScanObjectNN h5_files
+│   └── scanobjectnn_c/             # ScanObjectNN-C corruptions (.npy + label.npy)
+└── cor_exp/
+    └── modelnet40/
+        ├── pointnext_psmix/model_best_test.pth
+        └── dgcnn_psmix/model_best_test.pth
 ```
 
-Datasets follow [ModelNet40-C](https://github.com/jiachens/ModelNet40-C).
+Pretrained PSMix checkpoints on `ModelNet40` (`PointNeXt` & `DGCNN`) can be downloaded directly from [GitHub Releases (`v1.0.0`)](https://github.com/weixmath/PSMix/releases/tag/v1.0.0):
+
+```bash
+wget https://github.com/weixmath/PSMix/releases/download/v1.0.0/psmix_checkpoints.tar.gz
+tar -xzf psmix_checkpoints.tar.gz
+```
 
 ## Training & Evaluation
 
@@ -73,11 +84,11 @@ CUDA_VISIBLE_DEVICES=0 python main_psmix.py --exp-config configs/modelnetc/psmix
 ### Evaluate Robustness on 15 Corruptions
 
 ```bash
-# Evaluate trained checkpoint on ModelNet40-C (severity 5)
-bash scripts/eval_psmix.sh modelnet pointnext runs/<exp_id>/model_best_test.pth 5 0
+# Evaluate pretrained PSMix PointNeXt checkpoint on ModelNet40-C (severity 5)
+bash scripts/eval_psmix.sh modelnet pointnext cor_exp/modelnet40/pointnext_psmix/model_best_test.pth 5 0
 
-# Evaluate trained checkpoint on ScanObjectNN-C (severity 5)
-bash scripts/eval_psmix.sh scanobjectnn dgcnn runs/<exp_id>/model_best_test.pth 5 0
+# Evaluate pretrained PSMix DGCNN checkpoint on ModelNet40-C (severity 5)
+bash scripts/eval_psmix.sh modelnet dgcnn cor_exp/modelnet40/dgcnn_psmix/model_best_test.pth 5 0
 ```
 
 ## Repository Structure
