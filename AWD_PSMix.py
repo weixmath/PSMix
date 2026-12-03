@@ -4,8 +4,7 @@ import sys
 import numpy as np
 import torch_harmonics as ths
 import torch
-from knn_cuda import KNN
-from lie_learn.representations.SO3.wigner_d import wigner_D_matrix
+from lie_learn.representations.SO3.wigner_d import Jd, change_of_basis_matrix, wigner_D_matrix
 from pointnet2_ops import pointnet2_utils
 from torch import nn
 import torch.nn.functional as F
@@ -13,6 +12,87 @@ from all_utils import smooth_loss
 from pc_utils import scale_to_unit_sphere_torch
 sys.path.append("./emd/")
 import emd_module as emd
+
+_SHT_CACHE = {}
+_ISHT_CACHE = {}
+_GRID_CACHE = {}
+_WIGNER_CONST_CACHE = {}
+
+
+def _get_cached_sht(nlat, nlon, lmax, device):
+    key = (int(nlat), int(nlon), int(lmax), str(device))
+    if key not in _SHT_CACHE:
+        _SHT_CACHE[key] = ths.RealSHT(nlat, nlon, grid="equiangular", lmax=lmax).to(device).float()
+    return _SHT_CACHE[key]
+
+
+def _get_cached_isht(nlat, nlon, lmax, device):
+    key = (int(nlat), int(nlon), int(lmax), str(device))
+    if key not in _ISHT_CACHE:
+        _ISHT_CACHE[key] = ths.InverseRealSHT(nlat, nlon, grid="equiangular", lmax=lmax).to(device).float()
+    return _ISHT_CACHE[key]
+
+
+def _get_cached_grid_trig(lmax, device):
+    key = (int(lmax), str(device))
+    if key not in _GRID_CACHE:
+        nlat = 2 * lmax + 1
+        nlon = 2 * lmax + 1
+        grid_lon = torch.linspace(0, 2 * torch.pi, nlon, device=device)
+        grid_lat = torch.linspace(-torch.pi / 2, torch.pi / 2, nlat, device=device)
+        lon, lat = torch.meshgrid(grid_lon, grid_lat, indexing='xy')
+        cos_lat = torch.cos(lat)
+        sin_lat = torch.sin(lat)
+        cos_lon = torch.cos(lon)
+        sin_lon = torch.sin(lon)
+        gx = (cos_lat * cos_lon).reshape(-1)
+        gy = (cos_lat * sin_lon).reshape(-1)
+        gz = sin_lat.reshape(-1)
+        grid_dir = torch.stack([-gx, -gy, gz], dim=0).contiguous()  # (3, ngrid)
+        recon_dir = torch.stack(
+            [cos_lat * cos_lon, cos_lat * sin_lon, -sin_lat], dim=-1
+        ).reshape(1, -1, 3).contiguous()  # (1, ngrid, 3)
+        _GRID_CACHE[key] = (grid_dir, recon_dir)
+    return _GRID_CACHE[key]
+
+
+def _get_cached_wigner_consts(l, device):
+    key = (int(l), str(device))
+    if key not in _WIGNER_CONST_CACHE:
+        J = torch.from_numpy(Jd[l]).to(dtype=torch.float64, device=device)
+        B_mat = change_of_basis_matrix(
+            l,
+            frm=('real', 'quantum', 'centered', 'cs'),
+            to=('complex', 'quantum', 'centered', 'cs'),
+        )
+        BB_mat = change_of_basis_matrix(
+            l,
+            frm=('complex', 'quantum', 'centered', 'cs'),
+            to=('real', 'quantum', 'centered', 'cs'),
+        )
+        B_t = torch.tensor(B_mat, dtype=torch.complex128, device=device)
+        BB_t = torch.tensor(BB_mat, dtype=torch.complex128, device=device)
+        k = torch.arange(1, l + 1, dtype=torch.float64, device=device)
+        idx_pos = torch.arange(l + 1, 2 * l + 1, device=device)
+        idx_neg = torch.arange(l - 1, -1, -1, device=device)
+        _WIGNER_CONST_CACHE[key] = (J, B_t, BB_t, k, idx_pos, idx_neg)
+    return _WIGNER_CONST_CACHE[key]
+
+
+def _fast_z_rot_mat(theta, l, k, idx_pos, idx_neg, device):
+    size = 2 * l + 1
+    M = torch.zeros((size, size), dtype=torch.float64, device=device)
+    M[l, l] = 1.0
+    if l > 0:
+        t = theta.to(torch.float64).reshape(())
+        kt = k * t
+        c = torch.cos(kt)
+        s = torch.sin(kt)
+        M[idx_pos, idx_pos] = c
+        M[idx_neg, idx_neg] = c
+        M[idx_neg, idx_pos] = s
+        M[idx_pos, idx_neg] = -s
+    return M
 
 class LearnableAngles(nn.Module):
     def __init__(self, num_samples=1):
@@ -44,8 +124,8 @@ class LearnableQuaternion(nn.Module):
 def generate_awd_psmix_data(point_a, point_b, lmax, alpha, beta, gamma, cfg, device):
     grid, flag, origin = convert_pc_to_grid(point_a, lmax=lmax)
     grid_b, flag_b, origin_b = convert_pc_to_grid(point_b, lmax=lmax)
-    sht = ths.RealSHT(grid.size(-2), grid.size(-1), grid="equiangular", lmax=lmax).to(device).float()
-    isht = ths.InverseRealSHT(grid.size(-2), grid.size(-1), grid="equiangular", lmax=lmax).to(device).float()
+    sht = _get_cached_sht(grid.size(-2), grid.size(-1), lmax, device)
+    isht = _get_cached_isht(grid.size(-2), grid.size(-1), lmax, device)
     coffes_a = sht(grid)
     coffes_b = sht(grid_b)
     coffes_full_b = expand_coeffs_to_full_optimized(coffes_b)
@@ -100,71 +180,40 @@ def update_angles(model, loader, angles, angles_optimizer, cfg, steps=1):
 
 def convert_pc_to_grid(pc, lmax):
     device = pc.device
-    B,N,C = pc.shape
+    B, N, _ = pc.shape
 
-    # 计算经纬度网格的大小
-    nlat = 2*lmax +1
-    nlon = 2*lmax +1
+    nlat = 2 * lmax + 1
+    nlon = 2 * lmax + 1
     ngrid = nlon * nlat
 
-    # 计算经纬度网格
-    grid_lon = torch.linspace(0, 2 * torch.pi, nlon, device=device)
-    grid_lat = torch.linspace(-torch.pi / 2, torch.pi / 2, nlat, device=device)
+    origin = torch.mean(pc, 1, keepdim=True)  # the center of the unit sphere
+    pc_c = pc - origin  # for looking from the perspective of the origin
 
-    # 网格的经纬度矩阵
-    grid_lon, grid_lat = torch.meshgrid(grid_lon, grid_lat, indexing='xy')
-    grid_lon = grid_lon.flatten().unsqueeze(0)
-    grid_lat = grid_lat.flatten().unsqueeze(0)
+    pc_r = torch.norm(pc_c, dim=2, keepdim=True)  # (B, N, 1)
+    pc_u = pc_c / (pc_r + 1e-12)  # unit direction vectors (B, N, 3)
 
-    origin = torch.mean(pc,1,keepdim=True)  # the center of the unit sphere
-    pc -= origin  # for looking from the perspective of the origin
+    grid_dir, _ = _get_cached_grid_trig(lmax, device)  # (3, ngrid)
+    dist = torch.matmul(pc_u, grid_dir)  # (B, N, ngrid)
 
-    # 点云的 (r, lat, lon)
-    pc_r = torch.norm(pc, dim=2, keepdim=True)  # 计算半径
-    pc_lat = torch.arctan2(pc[:, :, 2], torch.norm(pc[:, :, :2], dim=2))
-    pc_lon = torch.atan2(pc[:, :, 1], pc[:, :, 0])  # 经度
+    argmin = torch.argmin(dist, dim=1)  # (B, ngrid)
+    grid_r = torch.gather(pc_r.squeeze(-1), 1, argmin).view(B, nlat, nlon)
 
-    # 扁平化纬度、经度，并广播至 (B, N, ngrid) 的形状
-    pc_lat = pc_lat.view(B, N, 1).expand(-1, -1, ngrid)
-    pc_lon = pc_lon.view(B, N, 1).expand(-1, -1, ngrid)
-
-    dist = -torch.cos(grid_lat) * torch.cos(pc_lat) * torch.cos(grid_lon - pc_lon) + torch.sin(grid_lat) * torch.sin(pc_lat)
-
-    # 找到最近的网格点
-    argmin = torch.argmin(dist, dim=1)  # 找到纬度上的最小值
-    grid_r = pc_r[torch.arange(B)[:, None], argmin, :].view(B, nlat, nlon)
-
-    # 找到经度上的最小值，生成标志矩阵
-    argmin_lon = torch.argmin(dist, dim=2)
+    argmin_lon = torch.argmin(dist, dim=2)  # (B, N)
     flag = torch.zeros((B, ngrid), dtype=torch.bool, device=device)
-    flag[torch.arange(B)[:, None], argmin_lon] = True  # 标记有效的网格点
+    flag.scatter_(1, argmin_lon, True)
 
     return grid_r, flag, origin
 
-def convert_grid_to_pc(grid, flag, origin,lmax,num_point):
+def convert_grid_to_pc(grid, flag, origin, lmax, num_point):
     """ Function for reconstructing a point cloud from its projection onto the unit sphere. """
     device = grid.device
     B = grid.shape[0]
 
-    nlat = 2 * lmax + 1
-    nlon = 2 * lmax + 1
-
-    # 计算经纬度网格
-    lon = torch.linspace(0, 2 * torch.pi, nlon, device=device)
-    lat = torch.linspace(-torch.pi / 2, torch.pi / 2, nlat, device=device)
-
-    lon, lat = torch.meshgrid(lon, lat, indexing='xy')
-
-    z = torch.sin(lat) * grid
-    t = torch.cos(lat) * grid
-    x = t * torch.cos(lon)
-    y = t * torch.sin(lon)
-
-    pc = torch.stack([x, y, -z], dim=-1)
-    pc_flat = pc.view(B, -1, 3)
+    _, recon_dir = _get_cached_grid_trig(lmax, device)  # (1, ngrid, 3)
+    pc_flat = grid.reshape(B, -1, 1) * recon_dir  # (B, ngrid, 3)
     valid_points = [pc_flat[i, flag[i]] for i in range(B)]
     pc_all = torch.stack([duplicate_randomly(p, num_point) for p in valid_points], dim=0)
-    pc_all += origin
+    pc_all = pc_all + origin
     return pc_all
 
 
@@ -184,18 +233,8 @@ def patch_analysis(points, num_group, group_size, lmax):
 
     # 4. SHT
     nlat, nlon = grid_flat.shape[-2:]
-    sht = ths.RealSHT(nlat, nlon, grid="equiangular", lmax=lmax).to(device)
+    sht = _get_cached_sht(nlat, nlon, lmax, device)
     coeffs = sht(grid_flat)
-
-    # 5. 恢复维度
-    # _, L, M = coeffs_flat.shape
-    # coeffs = coeffs_flat.view(B, num_group, *coeffs_flat.shape[1:])
-
-    # 将 [B*G, nlat*nlon] -> [B, G, nlat*nlon]
-    # flags = flags_flat.view(B, num_group, -1)
-    #
-    # # 将 [B*G, 1, 3] -> [B, G, 1, 3]
-    # origins = origins_flat.view(B, num_group, 1, 3)
 
     return coeffs, grid_flat, centers, flags, origins
 
@@ -208,7 +247,7 @@ def patch_synthesis(coeffs, grid, centers, flags, origins, lmax, num_group, grou
 
     nlat, nlon = grid.shape[-2:]
 
-    isht = ths.InverseRealSHT(nlat, nlon, grid="equiangular", lmax=lmax).to(device)
+    isht = _get_cached_isht(nlat, nlon, lmax, device)
     grid_reconstructed = isht(coeffs)
 
     # 4. 逆投影回点云
@@ -237,8 +276,8 @@ def batch_patch_spherical_recon(neighborhood, center, lmax, num_point_per_patch)
 
     # 3. SHT与逆SHT
     nlat, nlon = grid.shape[-2:]
-    sht = ths.RealSHT(nlat, nlon, grid="equiangular", lmax=lmax).to(device).float()
-    isht = ths.InverseRealSHT(nlat, nlon, grid="equiangular", lmax=lmax).to(device).float()
+    sht = _get_cached_sht(nlat, nlon, lmax, device)
+    isht = _get_cached_isht(nlat, nlon, lmax, device)
     coffes = sht(grid)
     grid_reconstructed = isht(coffes)
 
@@ -265,12 +304,12 @@ def group_divider(xyz, num_group, group_size):
         output: B G M 3
         center : B G 3
     '''
-    knn = KNN(k=group_size, transpose_mode=True)
     batch_size, num_points, _ = xyz.shape
     # fps the centers out
     center = fps(xyz, num_group)  # B G 3
-    # knn to get the neighborhood
-    _, idx = knn(xyz, center)  # B G M
+    # exact kNN via PyTorch GPU cdist + topk (avoids slow knn_cuda at large k)
+    dists = torch.cdist(center, xyz)  # B G N
+    _, idx = torch.topk(dists, k=group_size, dim=-1, largest=False, sorted=False)  # B G M
     assert idx.size(1) == num_group
     assert idx.size(2) == group_size
     idx_base = torch.arange(0, batch_size, device=xyz.device).view(-1, 1, 1) * num_points
@@ -457,29 +496,22 @@ def compute_wigner_d_matrix(l, D, wigner):
 
 def rotate_complex_sh_coefficients(coeffs, alpha, beta, gamma, device):
     batch_size, lmax, _ = coeffs.shape
-    dtype = coeffs.dtype
     rotated_coeffs = coeffs.clone()
 
-    # D_all = wigner.d(quaternion)
-
     for l in range(lmax):
-        D = wigner_D_matrix(l, alpha, beta, gamma, device, field='complex')
-        # D = compute_wigner_d_matrix(l, D_all, wigner)
-        # D = torch.tensor(D, dtype=dtype).to(device)
-        D = D.to(dtype=torch.complex64, device=device)
+        J, B_t, BB_t, k, idx_pos, idx_neg = _get_cached_wigner_consts(l, device)
+        Xa = _fast_z_rot_mat(alpha, l, k, idx_pos, idx_neg, device)
+        Xb = _fast_z_rot_mat(beta, l, k, idx_pos, idx_neg, device)
+        Xc = _fast_z_rot_mat(gamma, l, k, idx_pos, idx_neg, device)
+        D = Xa.mm(J).mm(Xb).mm(J).mm(Xc).to(torch.complex128)
+        D = B_t.mm(D).mm(BB_t).to(torch.complex64)
 
         m_start = lmax - l
         m_count = 2 * l + 1
 
         current_coeffs = coeffs[:, l, m_start:m_start + m_count]
-        D_tensor_expanded = D.unsqueeze(0)
-        l_coeffs_reshaped = current_coeffs.unsqueeze(-1)
-
-        rotated_l_coeffs = torch.bmm(
-            D_tensor_expanded.expand(batch_size, -1, -1),
-            l_coeffs_reshaped
-        )
-        rotated_coeffs[:, l, m_start:m_start + m_count] = rotated_l_coeffs.squeeze(-1)
+        rotated_l_coeffs = torch.matmul(current_coeffs, D.transpose(0, 1))
+        rotated_coeffs[:, l, m_start:m_start + m_count] = rotated_l_coeffs
 
     return rotated_coeffs
 

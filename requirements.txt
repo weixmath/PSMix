@@ -13,4 +13,4 @@ torch-harmonics>=0.6.0
 lie-learn
 numpy-quaternion
 spherical
-# Note: Please also install pointnet2_ops (from PCT_Pytorch/pointnet2_ops_lib) and knn_cuda.
+# Note: Please also install pointnet2_ops (from PCT_Pytorch/pointnet2_ops_lib).
