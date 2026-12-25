@@ -1,0 +1,12 @@
+DATALOADER:
+  batch_size: 48
+  num_workers: 0
+EXP:
+  DATASET: shapenet
+  EXP_ID: curvenet
+  LOSS_NAME: smooth
+  MODEL_NAME: curvenet
+  SEED: 1
+  TASK: cls
+TRAIN:
+  l2: 0.0

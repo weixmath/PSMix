@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.o
+*.egg
+*.egg-info/
+dist/
+build/
+
+# Data & Checkpoints
+data/
+cor_exp/
+baseline/
+output/
+*.pth
+*.pt
+*.ckpt
+*.t7
+*.h5
+*.npy
+*.npz
+*.ply
+*.log
+
+# Environments & IDEs
+.env
+.venv/
+venv/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,16 @@
+DATALOADER:
+  batch_size: 32
+  num_workers: 0
+EXP:
+  DATASET: scanobjectnn_nobg
+  EXP_ID: rscnn_mixup
+  LOSS_NAME: cross_entropy
+  MODEL_NAME: rscnn
+  SEED: 1
+  TASK: cls
+TRAIN:
+  l2: 0.0
+AUG:
+  NAME: mixup
+  BETA: 1.
+  PROB: 0.5
